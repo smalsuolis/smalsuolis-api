@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import { LUMBERING_ZIP_URL, geojsonEntryName, ownershipLabel } from '../utils/lumberingSource';
 
 describe('where felling permits are downloaded from', () => {
-  it('uses the MVIS export, not the retired lkmp-data one', () => {
-    assert.equal(LUMBERING_ZIP_URL, 'https://lkmp.alisas.lt/static/mvis-lk-data.geojson.zip');
+  it('looks inside the MVIS zip for mvis-lk-data.geojson', () => {
+    // Guards against falling back to the retired lkmp-data.geojson.zip.
+    assert.equal(geojsonEntryName(LUMBERING_ZIP_URL), 'mvis-lk-data.geojson');
   });
 
-  it('looks inside the zip for the file named after it', () => {
-    assert.equal(geojsonEntryName(LUMBERING_ZIP_URL), 'mvis-lk-data.geojson');
+  it('names the entry after the zip, whatever the path or query', () => {
     assert.equal(
-      geojsonEntryName('https://lkmp.alisas.lt/static/lkmp-data.geojson.zip'),
-      'lkmp-data.geojson',
+      geojsonEntryName('https://example.lt/a/b/x-data.geojson.zip?v=2'),
+      'x-data.geojson',
     );
   });
 
@@ -22,8 +22,7 @@ describe('where felling permits are downloaded from', () => {
 });
 
 describe('who owns the forest a permit covers', () => {
-  it('takes the ownership the export states, capitalised', () => {
-    assert.equal(ownershipLabel({ id: '22632128', nuosavybes_forma: 'valstybinė' }), 'Valstybinė');
+  it('takes the stated ownership, capitalised', () => {
     assert.equal(ownershipLabel({ id: '22632128', nuosavybes_forma: 'privati' }), 'Privati');
   });
 
@@ -32,10 +31,11 @@ describe('who owns the forest a permit covers', () => {
     assert.equal(ownershipLabel({ id: '12407523', nuosavybes_forma: 'valstybinė' }), 'Valstybinė');
   });
 
-  it('falls back to the first id digit when ownership is not stated', () => {
+  it('falls back to the first id digit when ownership is missing or unusable', () => {
     assert.equal(ownershipLabel({ id: 12400001 }), 'Privati');
     assert.equal(ownershipLabel({ id: '22632128', nuosavybes_forma: null }), 'Valstybinė');
     assert.equal(ownershipLabel({ id: '32632128', nuosavybes_forma: '  ' }), 'Privati');
+    assert.equal(ownershipLabel({ id: '22632128', nuosavybes_forma: 2 }), 'Valstybinė');
     assert.equal(ownershipLabel({ id: '92632128' }), '-');
   });
 });

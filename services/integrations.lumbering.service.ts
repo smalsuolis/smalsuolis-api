@@ -99,8 +99,7 @@ export default class IntegrationsLumberingService extends moleculer.Service {
   }
 
   @Method
-  async downloadGeojson(ctx: Context): Promise<LumberingGeojson> {
-    const entryName = geojsonEntryName(this.settings.zipUrl);
+  async downloadGeojson(ctx: Context, entryName: string): Promise<LumberingGeojson> {
     const response: stream.Readable = await ctx.call(
       'http.get',
       {
@@ -147,10 +146,12 @@ export default class IntegrationsLumberingService extends moleculer.Service {
 
   @Method
   async scrape(ctx: Context<{ limit: number; initial: boolean }>, app: App) {
+    // Outside the retry loop: a misconfigured URL is not worth retrying.
+    const entryName = geojsonEntryName(this.settings.zipUrl);
     let geojson: LumberingGeojson | undefined;
     for (let attempt = 1; ; attempt++) {
       try {
-        geojson = await this.downloadGeojson(ctx);
+        geojson = await this.downloadGeojson(ctx, entryName);
         break;
       } catch (err: unknown) {
         if (attempt >= DOWNLOAD_ATTEMPTS) throw err;
