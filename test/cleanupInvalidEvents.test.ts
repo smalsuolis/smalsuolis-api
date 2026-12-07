@@ -9,11 +9,16 @@ type Row = { id: number; externalId: string; deletedAt: Date | null; app: number
 // call, and fails on anything the cleanup should no longer use.
 function fakeEvents(rows: Row[]) {
   const calls: string[] = [];
+  const queries: any[] = [];
   const removed: number[] = [];
   const ctx = {
     async call(action: string, params: any) {
       calls.push(action);
       if (action === 'events.find') {
+        // Keyset paging is only sound when sorted by id and blind to scopes.
+        assert.equal(params.sort, 'id');
+        assert.equal(params.scope, false);
+        queries.push(params.query);
         const apps: number[] = params.query.app.$in;
         const after: number = params.query.id.$gt;
         return rows
@@ -29,19 +34,21 @@ function fakeEvents(rows: Row[]) {
       throw new Error(`unexpected call: ${action}`);
     },
   };
-  return { ctx, calls, removed };
+  return { ctx, calls, removed, queries };
 }
 
-async function runCleanup(rows: Row[], validIds: string[], appId = 6) {
+async function runCleanup(rows: Row[], validIds: string[], appId = 6, prefix?: string) {
   const methods: any = (IntegrationsMixin() as any).methods;
   const self: any = {
     ...methods,
     validExternalIds: new Set(validIds),
+    name: 'integrations.test',
+    broker: { logger: { info: (): void => undefined } },
     stats: { total: 0, valid: { total: 0, inserted: 0, updated: 0 }, invalid: { total: 0 } },
   };
   const fake = fakeEvents(rows);
-  await methods.cleanupInvalidEvents.call(self, fake.ctx, { id: appId });
-  return { calls: fake.calls, removed: fake.removed, stats: self.stats };
+  await methods.cleanupInvalidEvents.call(self, fake.ctx, { id: appId }, prefix);
+  return { calls: fake.calls, removed: fake.removed, queries: fake.queries, stats: self.stats };
 }
 
 describe('retiring events a run no longer saw', () => {
@@ -62,8 +69,6 @@ describe('retiring events a run no longer saw', () => {
       [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 11000, 12000],
     );
     assert.equal(stats.invalid.removed, 12);
-    assert.ok(!calls.includes('events.list'), 'events.list (COUNT + OFFSET) timed out on big apps');
-    assert.ok(!calls.includes('events.count'));
     assert.equal(calls.filter((c) => c === 'events.find').length, 3);
   });
 
@@ -78,6 +83,38 @@ describe('retiring events a run no longer saw', () => {
     const { removed } = await runCleanup(rows, ['kept']);
 
     assert.deepEqual(removed, [2]);
+  });
+
+  it('checks one more page when the last full page ends exactly at the end', async () => {
+    const rows: Row[] = Array.from({ length: 5000 }, (_, i) => ({
+      id: i + 1,
+      externalId: `p${i + 1}`,
+      deletedAt: null,
+      app: 6,
+    }));
+
+    const { calls, removed } = await runCleanup(rows, ['p1']);
+
+    assert.equal(removed.length, 4999);
+    assert.equal(calls.filter((c) => c === 'events.find').length, 2);
+  });
+
+  it('keeps the source prefix on every page, next to the id bound', async () => {
+    const rows: Row[] = Array.from({ length: 6000 }, (_, i) => ({
+      id: i + 1,
+      externalId: `portal:x:${i + 1}`,
+      deletedAt: null,
+      app: 8,
+    }));
+
+    const { queries } = await runCleanup(rows, [], 8, 'portal:x:');
+
+    assert.equal(queries.length, 2);
+    for (const q of queries) {
+      assert.match(q.$raw, /^external_id LIKE 'portal:x:%'/);
+      assert.ok(q.id.$gt >= 0);
+    }
+    assert.equal(queries[1].id.$gt, 5000);
   });
 
   it('stops after one empty page when the app has no events', async () => {

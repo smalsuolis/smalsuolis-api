@@ -288,12 +288,9 @@ export function IntegrationsMixin() {
 
         this.stats.invalid.removed = 0;
 
-        // Keyset paging (id > last seen), not page/offset through events.list:
-        // list runs a COUNT plus an ever-growing OFFSET scan per page, and on
-        // apps with a few hundred thousand rows (deleted ones included, since
-        // scope is off) the later pages passed the 10 s action timeout — the
-        // run then failed after every event had already been written.
-        // Example: miskoKirtimai on development, 2026-12-07, 364k rows.
+        // Keyset paging by id: events.list ran a COUNT plus a growing OFFSET
+        // per page and timed out (10 s) on apps with a few hundred thousand rows.
+        // A cold first page can still take ~6 s on production, hence the timeout.
         const fields = ['id', 'deletedAt', 'externalId'];
         const pageSize = 5000;
         let lastId = 0;
@@ -308,15 +305,14 @@ export function IntegrationsMixin() {
               sort: 'id',
               scope: false, // needed for not skipping any events
             },
+            { timeout: 60 * 1000 },
           );
 
           if (!rows.length) break;
           lastId = rows[rows.length - 1].id;
 
           const invalidEventsIds = rows
-            .filter(
-              (item) => !validExternalIds.has(item.externalId) && !item.deletedAt && !!item.id,
-            )
+            .filter((item) => !validExternalIds.has(item.externalId) && !item.deletedAt)
             .map((e) => e.id);
 
           if (invalidEventsIds.length) {
@@ -326,6 +322,9 @@ export function IntegrationsMixin() {
             this.stats.invalid.removed += invalidEventsIds.length;
           }
 
+          this.broker.logger.info(
+            `${this.name} cleanup: up to id ${lastId}, removed ${this.stats.invalid.removed}`,
+          );
           if (rows.length < pageSize) break;
         }
       },
