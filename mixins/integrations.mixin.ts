@@ -4,7 +4,6 @@ import { App, APP_TYPE } from '../services/apps.service';
 import { Event } from '../services/events.service';
 import { Tag } from '../services/tags.service';
 import { Category } from '../services/categories.service';
-import { DBPagination } from '../types';
 import { classify } from '../utils/classifiers';
 import { externalIdPrefixClause } from '../utils/externalIdPrefix';
 
@@ -287,46 +286,46 @@ export function IntegrationsMixin() {
           query.$raw = externalIdPrefixClause(externalIdPrefix);
         }
 
-        const totalCount: number = await ctx.call('events.count', { query, scope: false });
         this.stats.invalid.removed = 0;
-        const startTime = new Date();
 
+        // Keyset paging by id: events.list ran a COUNT plus a growing OFFSET
+        // per page and timed out (10 s) on apps with a few hundred thousand rows.
+        // A cold first page can still take ~6 s on production, hence the timeout.
         const fields = ['id', 'deletedAt', 'externalId'];
-
         const pageSize = 5000;
+        let lastId = 0;
 
-        for (let page = 1; page <= Math.ceil(totalCount / pageSize); page++) {
-          const eventsPage: DBPagination<Event<null, 'id' | 'deletedAt' | 'externalId'>> =
-            await ctx.call('events.list', {
-              query,
-              pageSize,
-              page,
+        for (;;) {
+          const rows: Array<Pick<Event, 'id' | 'deletedAt' | 'externalId'>> = await ctx.call(
+            'events.find',
+            {
+              query: { ...query, id: { $gt: lastId } },
+              limit: pageSize,
               fields,
               sort: 'id',
               scope: false, // needed for not skipping any events
-            });
+            },
+            { timeout: 60 * 1000 },
+          );
 
-          if (!eventsPage.rows.length) {
-            continue;
-          }
+          if (!rows.length) break;
+          lastId = rows[rows.length - 1].id;
 
-          const invalidEventsIds = eventsPage.rows
-            .filter(
-              (item) => !validExternalIds.has(item.externalId) && !item.deletedAt && !!item.id,
-            )
+          const invalidEventsIds = rows
+            .filter((item) => !validExternalIds.has(item.externalId) && !item.deletedAt)
             .map((e) => e.id);
 
-          const invalidEventsCount = invalidEventsIds?.length || 0;
-
-          if (invalidEventsCount) {
+          if (invalidEventsIds.length) {
             await ctx.call('events.removeMany', { id: invalidEventsIds });
-            this.addTotal(invalidEventsCount);
-            this.addInvalid(invalidEventsCount);
-            this.stats.invalid.removed += invalidEventsCount;
+            this.addTotal(invalidEventsIds.length);
+            this.addInvalid(invalidEventsIds.length);
+            this.stats.invalid.removed += invalidEventsIds.length;
           }
 
-          const progress = this.calcProgression(page * pageSize, totalCount, startTime);
-          this.broker.logger.info(`${this.name} removing in progress: ${progress.text}`);
+          this.broker.logger.info(
+            `${this.name} cleanup: up to id ${lastId}, removed ${this.stats.invalid.removed}`,
+          );
+          if (rows.length < pageSize) break;
         }
       },
       addTotal(count: number = 1) {
