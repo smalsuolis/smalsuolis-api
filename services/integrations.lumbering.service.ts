@@ -11,12 +11,13 @@ import stream from 'node:stream';
 import { Event, toEventBodyMarkdown } from './events.service';
 import { IntegrationsMixin, IntegrationStats } from '../mixins/integrations.mixin';
 import { buildLtProxyOpt } from '../utils/lt-proxy';
+import { LUMBERING_ZIP_URL, geojsonEntryName, ownershipLabel } from '../utils/lumberingSource';
 
-// got does not retry streams, and a 48 MB download through a residential proxy
+// got does not retry streams, and a ~57 MB download through a residential proxy
 // can drop mid-flight — without a retry a single blip costs a full day of data.
 const DOWNLOAD_ATTEMPTS = 3;
 
-// The subset of lkmp-data.geojson this integration actually reads.
+// The subset of mvis-lk-data.geojson this integration actually reads.
 type LumberingProperties = {
   id: string | number;
   padalinys: string;
@@ -29,6 +30,7 @@ type LumberingProperties = {
   kirtimo_rusis: string;
   vyraujantys_medziai: string;
   atkurimo_budas: string;
+  nuosavybes_forma?: string | null;
 };
 
 type LumberingFeature = {
@@ -42,8 +44,7 @@ type LumberingGeojson = { features?: LumberingFeature[] };
 @Service({
   name: 'integrations.lumbering',
   settings: {
-    zipUrl: 'https://lkmp.alisas.lt/static/lkmp-data.geojson.zip',
-    //    zipUrl: 'https://eima.smala.lt/lkmp/static/lkmp-data.geojson.zip',
+    zipUrl: LUMBERING_ZIP_URL,
   },
   mixins: [Cron, IntegrationsMixin()],
   crons: [
@@ -98,7 +99,7 @@ export default class IntegrationsLumberingService extends moleculer.Service {
   }
 
   @Method
-  async downloadGeojson(ctx: Context): Promise<LumberingGeojson> {
+  async downloadGeojson(ctx: Context, entryName: string): Promise<LumberingGeojson> {
     const response: stream.Readable = await ctx.call(
       'http.get',
       {
@@ -119,7 +120,7 @@ export default class IntegrationsLumberingService extends moleculer.Service {
             const fileName = entry.path;
             const type = entry.type; // 'Directory' or 'File'
 
-            if (type === 'File' && fileName === 'lkmp-data.geojson') {
+            if (type === 'File' && fileName === entryName) {
               const chunks: Buffer[] = [];
               entry.on('data', (chunk: Buffer) => chunks.push(chunk));
               entry.on('end', () => {
@@ -139,18 +140,18 @@ export default class IntegrationsLumberingService extends moleculer.Service {
         }),
       );
       transformStream.on('error', reject);
-      transformStream.on('finish', () =>
-        reject(new Error("zip did not contain 'lkmp-data.geojson'")),
-      );
+      transformStream.on('finish', () => reject(new Error(`zip did not contain '${entryName}'`)));
     });
   }
 
   @Method
   async scrape(ctx: Context<{ limit: number; initial: boolean }>, app: App) {
+    // Outside the retry loop: a misconfigured URL is not worth retrying.
+    const entryName = geojsonEntryName(this.settings.zipUrl);
     let geojson: LumberingGeojson | undefined;
     for (let attempt = 1; ; attempt++) {
       try {
-        geojson = await this.downloadGeojson(ctx);
+        geojson = await this.downloadGeojson(ctx, entryName);
         break;
       } catch (err: unknown) {
         if (attempt >= DOWNLOAD_ATTEMPTS) throw err;
@@ -174,13 +175,6 @@ export default class IntegrationsLumberingService extends moleculer.Service {
     for (const feature of features) {
       feature.geometry.crs = 'EPSG:4326';
 
-      const ownershipTypesByDigit: Record<number, string> = {
-        1: 'Privati',
-        2: 'Valstybinė',
-        3: 'Privati',
-      };
-      const firstIdDigit = Number(`${feature.properties.id}`.slice(0, 1));
-
       const bodyJSON = [
         { title: 'Struktūrinis padalinys', value: `${feature.properties.padalinys} RP` },
         { title: 'Girininkija', value: `${feature.properties.girininkija} girininkija` },
@@ -194,7 +188,7 @@ export default class IntegrationsLumberingService extends moleculer.Service {
         { title: 'Kirtimo rūšis', value: feature.properties.kirtimo_rusis },
         { title: 'Vyraujantys medžiai', value: feature.properties.vyraujantys_medziai },
         { title: 'Atkūrimo būdas', value: feature.properties.atkurimo_budas },
-        { title: 'Nuosavybės forma', value: ownershipTypesByDigit[firstIdDigit] || '-' },
+        { title: 'Nuosavybės forma', value: ownershipLabel(feature.properties) },
       ];
 
       const tagsIds: number[] = await this.findOrCreateTags(
