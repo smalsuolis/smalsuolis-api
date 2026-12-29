@@ -45,6 +45,9 @@ interface IntegrationsStats {
   mixins: [
     DbConnection({
       collection: 'events',
+      // Only the table is needed, for the statistics below. The generated
+      // actions would let any signed-in user edit and delete events.
+      createActions: false,
     }),
   ],
 })

@@ -54,6 +54,11 @@ export type Municipality<
     },
     defaultScopes: [...COMMON_DEFAULT_SCOPES],
   },
+  actions: {
+    create: { rest: null },
+    update: { rest: null },
+    remove: { rest: null },
+  },
 })
 export default class MunicipalitiesService extends moleculer.Service {
   // Fetch all municipalities from the LT boundaries registry and upsert them
