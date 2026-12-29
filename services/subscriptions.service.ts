@@ -299,7 +299,9 @@ export default class SubscriptionsService extends moleculer.Service {
     const { id, mapping } = ctx.params;
     const ids = Array.isArray(id) ? id : [id];
 
-    await this.resolveEntities(ctx, { id: ids, throwIfNotExist: true });
+    // Someone else's subscription is not found for a signed-in user. An empty
+    // list is an internal call with no subscriptions to count.
+    await this.resolveEntities(ctx, { id: ids }, { throwIfNotExist: ids.length > 0 });
 
     const adapter = await this.getAdapter(ctx);
 

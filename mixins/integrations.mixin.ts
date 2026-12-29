@@ -4,6 +4,7 @@ import { App, APP_TYPE } from '../services/apps.service';
 import { Event } from '../services/events.service';
 import { Tag } from '../services/tags.service';
 import { Category } from '../services/categories.service';
+import { EndpointType } from '../types';
 import { classify } from '../utils/classifiers';
 import { externalIdPrefixClause } from '../utils/externalIdPrefix';
 
@@ -55,6 +56,7 @@ export function IntegrationsMixin() {
     actions: {
       sync: {
         rest: 'POST /sync',
+        auth: EndpointType.ADMIN,
         timeout: 0,
         handler(ctx: Context) {
           ctx.call(`${this.name}.getData`);

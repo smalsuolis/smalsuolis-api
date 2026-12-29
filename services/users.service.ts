@@ -179,6 +179,7 @@ export default class UsersService extends moleculer.Service {
 
   @Action({
     rest: 'POST /:id/impersonate',
+    auth: EndpointType.ADMIN,
     params: {
       id: {
         type: 'number',
@@ -279,7 +280,7 @@ export default class UsersService extends moleculer.Service {
         convert: true,
       },
     },
-    types: [EndpointType.ADMIN],
+    auth: EndpointType.ADMIN,
   })
   async removeUser(ctx: Context<{ id: number }, UserAuthMeta>) {
     const { id } = ctx.params;
@@ -298,6 +299,7 @@ export default class UsersService extends moleculer.Service {
 
   @Action({
     rest: 'PATCH /:id',
+    auth: EndpointType.ADMIN,
     params: {
       id: { type: 'number', convert: true },
       email: {

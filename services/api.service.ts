@@ -10,6 +10,7 @@ import {
   UserAuthMeta,
   UserType,
 } from '../types';
+import { assertSafeClientParams } from '../utils/clientParams';
 
 async function withTimeout<T extends { ok: boolean; error?: string }>(
   p: Promise<T>,
@@ -105,8 +106,14 @@ async function withTimeout<T extends { ok: boolean; error?: string }>(
           },
         },
 
-        // Mapping policy setting. More info: https://moleculer.services/docs/0.14/moleculer-web.html#Mapping-policy
-        mappingPolicy: 'all', // Available values: "all", "restrict"
+        // Only actions with a `rest:` or an alias above are reachable. With "all" every action
+        // is callable by its name (GET /events/removeAllEntities) by any signed-in
+        // user, `rest: null` included.
+        mappingPolicy: 'restrict',
+
+        onBeforeCall(_ctx: Context, _route: any, req: RequestMessage) {
+          assertSafeClientParams(req.$params);
+        },
 
         // Enable/disable logging
         logging: true,
@@ -294,6 +301,17 @@ export default class ApiService extends moleculer.Service {
 
     return this.rejectAuth(ctx, throwUnauthorizedError(ApiGateway.Errors.ERR_NO_TOKEN));
   }
+
+  // Database errors quote the failing SQL and its values. They stay in the log;
+  // the client gets only errors that were written for it, which carry a status.
+  @Method
+  reformatError(err: any) {
+    if (typeof err?.code !== 'number') {
+      return { name: 'InternalServerError', message: 'Internal server error', code: 500 };
+    }
+    return pick(err, ['name', 'message', 'code', 'type', 'data']);
+  }
+
   /**
    * Authorize the request.
    *
@@ -327,7 +345,10 @@ export default class ApiService extends moleculer.Service {
       ? req.$route.opts.types
       : [req.$route.opts.types];
 
-    const allTypes = [...aTypes, ...oTypes].filter(Boolean);
+    // `auth: ADMIN` has to restrict on its own, without `types` repeating it.
+    const authTypes = auth === EndpointType.ADMIN ? [EndpointType.ADMIN] : [];
+
+    const allTypes = [...aTypes, ...oTypes, ...authTypes].filter(Boolean);
     const types = [...new Set(allTypes)];
     const valid = await ctx.call<boolean, { types: UserType[] }>('auth.validateType', { types });
 
